@@ -27,6 +27,7 @@
 #include "platform/MSWindowsEventQueueBuffer.h"
 #include "platform/MSWindowsKeyState.h"
 #include "platform/MSWindowsScreenSaver.h"
+#include "platform/MSWindowsWarp.h"
 
 #include <Shlobj.h>
 #include <algorithm>
@@ -901,20 +902,11 @@ bool MSWindowsComputer::onPreDispatchPrimary(HWND, UINT message, WPARAM wParam, 
   case DESKFLOW_MSG_MOUSE_WHEEL:
     return onMouseWheel(static_cast<int32_t>(lParam), static_cast<int32_t>(wParam));
 
-  case DESKFLOW_MSG_PRE_WARP: {
+  case DESKFLOW_MSG_PRE_WARP:
     // save position to compute delta of next motion
     saveMousePosition(static_cast<int32_t>(wParam), static_cast<int32_t>(lParam));
-
-    // we warped the mouse.  discard events until we find the
-    // matching post warp event.  see warpCursorNoFlush() for
-    // where the events are sent.  we discard the matching
-    // post warp event and can be sure we've skipped the warp
-    // event.
-    MSG msg;
-    do {
-      GetMessage(&msg, nullptr, DESKFLOW_MSG_MOUSE_MOVE, DESKFLOW_MSG_POST_WARP);
-    } while (msg.message != DESKFLOW_MSG_POST_WARP);
-  }
+    if (!deskflow::platform::discardWarpMotion())
+      LOG_DEBUG("missing post-warp marker, continuing input processing");
     return true;
 
   case DESKFLOW_MSG_POST_WARP:
