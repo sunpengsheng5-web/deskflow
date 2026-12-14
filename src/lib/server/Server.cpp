@@ -1,6 +1,6 @@
 /*
  * Deskflow -- mouse and keyboard sharing utility
- * SPDX-FileCopyrightText: (C) 2025 Deskflow Developers.
+ * SPDX-FileCopyrightText: (C) 2025 - 2026 Deskflow Developers
  * SPDX-FileCopyrightText: (C) 2012 Synergy App Ltd
  * SPDX-FileCopyrightText: (C) 2002 Chris Schoeneman
  * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
@@ -65,6 +65,8 @@ Server::Server(ServerConfig &config, PrimaryClient *primaryClient, deskflow::Com
     }
     clipboard.m_clipboardData = clipboard.m_clipboard.marshall();
   }
+
+  m_events->addHandler(EventTypes::Timer, &m_motion, [this](const auto &) { flushRemoteMotion(); });
 
   // install event handlers
   m_events->addHandler(EventTypes::Timer, this, [this](const auto &) { handleSwitchWaitTimeout(); });
@@ -166,6 +168,8 @@ Server::~Server()
   m_events->removeHandler(PrimaryScreenSaverDeactivated, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerFakeInputBegin, m_inputFilter);
   m_events->removeHandler(PrimaryComputerFakeInputEnd, m_inputFilter);
+  cancelRemoteMotion();
+  m_events->removeHandler(Timer, &m_motion);
   m_events->removeHandler(Timer, this);
   stopSwitch();
 
@@ -440,6 +444,9 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
 
   // stop waiting to switch
   stopSwitch();
+
+  flushRemoteMotion();
+  m_motion.reset();
 
   // record new position
   m_x = x;
@@ -1030,6 +1037,7 @@ uint32_t Server::getCorner(const BaseClientProxy *client, int32_t x, int32_t y, 
 void Server::stopRelativeMoves()
 {
   if (m_relativeMoves && m_active != m_primaryClient) {
+    cancelRemoteMotion();
     // warp to the center of the active client so we know where we are
     int32_t ax;
     int32_t ay;
@@ -1147,6 +1155,7 @@ void Server::handleShapeChanged(BaseClientProxy *client)
 
   // update the mouse coordinates
   if (client == m_active) {
+    cancelRemoteMotion();
     m_x = x;
     m_y = y;
   }
@@ -1534,6 +1543,7 @@ void Server::onScreensaver(bool activated)
 
 void Server::onKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, const std::string &lang, const char *computers)
 {
+  flushRemoteMotion();
   LOG_VERBOSE("onKeyDown id=%d mask=0x%04x button=0x%04x lang=%s", id, mask, button, lang.c_str());
   assert(m_active != nullptr);
 
@@ -1557,6 +1567,7 @@ void Server::onKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, const s
 
 void Server::onKeyUp(KeyID id, KeyModifierMask mask, KeyButton button, const char *computers)
 {
+  flushRemoteMotion();
   LOG_VERBOSE("onKeyUp id=%d mask=0x%04x button=0x%04x", id, mask, button);
   assert(m_active != nullptr);
 
@@ -1580,6 +1591,7 @@ void Server::onKeyUp(KeyID id, KeyModifierMask mask, KeyButton button, const cha
 
 void Server::onKeyRepeat(KeyID id, KeyModifierMask mask, int32_t count, KeyButton button, const std::string &lang)
 {
+  flushRemoteMotion();
   LOG(
       (CLOG_VERBOSE "onKeyRepeat id=%d mask=0x%04x count=%d button=0x%04x lang=\"%s\"", id, mask, count, button,
        lang.c_str())
@@ -1592,6 +1604,7 @@ void Server::onKeyRepeat(KeyID id, KeyModifierMask mask, int32_t count, KeyButto
 
 void Server::onMouseDown(ButtonID id)
 {
+  flushRemoteMotion();
   LOG_VERBOSE("onMouseDown id=%d", id);
   assert(m_active != nullptr);
 
@@ -1601,6 +1614,7 @@ void Server::onMouseDown(ButtonID id)
 
 void Server::onMouseUp(ButtonID id)
 {
+  flushRemoteMotion();
   LOG_VERBOSE("onMouseUp id=%d", id);
   assert(m_active != nullptr);
 
@@ -1705,6 +1719,40 @@ bool Server::onMouseMovePrimary(int32_t x, int32_t y)
   return false;
 }
 
+void Server::queueRemoteMotion(int32_t x, int32_t y)
+{
+  // Check the deadline on every event as timers may be delayed by sustained input.
+  const double delay = m_motion.offer(x, y, RemoteMotion::Clock::now());
+  if (delay == 0.0) {
+    flushRemoteMotion();
+  } else if (!m_motionTimer) {
+    m_motionTimer = m_events->newOneShotTimer(delay, &m_motion);
+  }
+}
+
+void Server::flushRemoteMotion()
+{
+  stopMotionTimer();
+  if (m_motion.hasPending() && m_active && m_active != m_primaryClient) {
+    const auto position = m_motion.take(RemoteMotion::Clock::now());
+    m_active->mouseMove(position.x, position.y);
+  }
+}
+
+void Server::cancelRemoteMotion()
+{
+  stopMotionTimer();
+  m_motion.reset();
+}
+
+void Server::stopMotionTimer()
+{
+  if (m_motionTimer) {
+    m_events->deleteTimer(m_motionTimer);
+    m_motionTimer = nullptr;
+  }
+}
+
 void Server::onMouseMoveSecondary(int32_t dx, int32_t dy)
 {
   LOG_VERBOSE("mouse move on secondary: %+d,%+d", dx, dy);
@@ -1737,6 +1785,7 @@ void Server::onMouseMoveSecondary(int32_t dx, int32_t dy)
   // have no idea where it really is.
   if (m_relativeMoves && isLockedToComputerServer()) {
     LOG_VERBOSE("relative move on %s by %d,%d", getName(m_active).c_str(), dx, dy);
+    flushRemoteMotion();
     m_active->mouseRelativeMove(dx, dy);
     return;
   }
@@ -1872,13 +1921,14 @@ void Server::onMouseMoveSecondary(int32_t dx, int32_t dy)
     // warp cursor if it moved.
     if (m_x != xOld || m_y != yOld) {
       LOG_VERBOSE("move on %s to %d,%d", getName(m_active).c_str(), m_x, m_y);
-      m_active->mouseMove(m_x, m_y);
+      queueRemoteMotion(m_x, m_y);
     }
   }
 }
 
 void Server::onMouseWheel(int32_t xDelta, int32_t yDelta)
 {
+  flushRemoteMotion();
   LOG_VERBOSE("onMouseWheel %+d,%+d", xDelta, yDelta);
   assert(m_active != nullptr);
 
@@ -1933,6 +1983,9 @@ bool Server::removeClient(BaseClientProxy *client)
   m_events->removeHandler(ComputerShapeChanged, client->getEventTarget());
   m_events->removeHandler(ClipboardGrabbed, client->getEventTarget());
   m_events->removeHandler(ClipboardChanged, client->getEventTarget());
+
+  if (client == m_active)
+    cancelRemoteMotion();
 
   // remove from list
   m_clients.erase(getName(client));
@@ -2043,6 +2096,7 @@ void Server::forceLeaveClient(const BaseClientProxy *client)
     );
 
     // cut over
+    cancelRemoteMotion();
     m_active = m_primaryClient;
 
     // enter new computer (unless we already have because of the

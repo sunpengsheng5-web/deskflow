@@ -1,6 +1,6 @@
 /*
  * Deskflow -- mouse and keyboard sharing utility
- * SPDX-FileCopyrightText: (C) 2025 Deskflow Developers
+ * SPDX-FileCopyrightText: (C) 2025 - 2026 Deskflow Developers
  * SPDX-FileCopyrightText: (C) 2012 Synergy App Ltd
  * SPDX-FileCopyrightText: (C) 2002 Chris Schoeneman
  * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
@@ -16,6 +16,7 @@
 #include "deskflow/KeyTypes.h"
 #include "deskflow/MouseTypes.h"
 #include "server/Config.h"
+#include "server/RemoteMotion.h"
 
 #include <climits>
 #include <map>
@@ -334,6 +335,10 @@ private:
   void onMouseUp(ButtonID);
   bool onMouseMovePrimary(int32_t x, int32_t y);
   void onMouseMoveSecondary(int32_t dx, int32_t dy);
+  void queueRemoteMotion(int32_t x, int32_t y);
+  void flushRemoteMotion();
+  void cancelRemoteMotion();
+  void stopMotionTimer();
   void onMouseWheel(int32_t xDelta, int32_t yDelta);
 
   // add client to list and attach event handlers for client
@@ -378,6 +383,8 @@ private:
 
   // the client with focus
   BaseClientProxy *m_active = nullptr;
+  RemoteMotion m_motion;
+  EventQueueTimer *m_motionTimer = nullptr;
 
   // current configuration
   ServerConfig *m_config = nullptr;

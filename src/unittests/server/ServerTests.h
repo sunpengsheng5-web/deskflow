@@ -1,5 +1,6 @@
 /*
  * Deskflow -- mouse and keyboard sharing utility
+ * SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
  * SPDX-FileCopyrightText: (C) 2025 Chris Rizzitello <sithlord48@gmail.com>
  * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
  */
@@ -12,4 +13,7 @@ class ServerTests : public QObject
 private Q_SLOTS:
   void SwitchToComputerInfo_alloc_computer();
   void KeyboardBroadcastInfo_alloc_stateAndComputers();
+  void remoteMotion_coalescesBurstAndPreservesFinalPosition();
+  void remoteMotion_keepsDeadlineAndFlushesBeforeInput();
+  void remoteMotion_resetDropsPreviousClientPosition();
 };
